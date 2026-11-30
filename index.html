@@ -1572,20 +1572,11 @@
 
   <script>
     // =========================================================================
-    // KONFIGURASI & OPTIMALISASI KONEKSI SUPABASE
+    // KONFIGURASI & KONEKSI SUPABASE (TERINTEGRASI DENGAN RPC SQL)
     // =========================================================================
     const SUPABASE_CONFIG = {
       url: 'https://nahwzkuhaneabqbsscut.supabase.co',
-      publishableKey: 'sb_publishable_JqIct_heUREDYikeHTlEaA_XxyNSzO_', // Ganti dengan sb_publishable_... atau anon key (eyJ...)
-      tables: {
-        kecamatan: 'wilayah_kecamatan',
-        sekolah: 'data_sekolah',
-        siswa: 'data_siswa',
-        mataUjian: 'mata_ujian',
-        nilai: 'nilai_to',
-        analisis: 'analisis_soal',
-        akun: 'users_admin'
-      }
+      publishableKey: 'sb_publishable_JqIct_heUREDYikeHTlEaA_XxyNSzO_'
     };
 
     const sb = window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey, {
@@ -1598,56 +1589,14 @@
       }
     });
 
-    // Helper komunikasi ke RPC sipijar_api di Supabase
-    async function callSipijarApi(action, payload = {}) {
-      const { data, error } = await sb.rpc('sipijar_api', {
-        p_action: action,
-        p_payload: payload,
-        p_auth: getAuthPayload()
-      });
+    // Helper tunggal pemanggil RPC Supabase
+    async function callRpc(fnName, params = {}) {
+      const { data, error } = await sb.rpc(fnName, params);
       if (error) throw new Error(error.message);
-      return data;
-    }
-
-    async function fetchAllSupabaseRows(tableName, selectColumns = '*', filterCallback = null) {
-      const PAGE_SIZE = 1000;
-      let allData = [];
-      let from = 0;
-      let hasMore = true;
-
-      while (hasMore) {
-        let query = sb.from(tableName).select(selectColumns).range(from, from + PAGE_SIZE - 1);
-        if (typeof filterCallback === 'function') {
-          query = filterCallback(query);
-        }
-
-        const { data, error } = await query;
-        if (error) throw new Error(`[${tableName}] ${error.message}`);
-
-        if (data && data.length > 0) {
-          allData = allData.concat(data);
-          from += PAGE_SIZE;
-          if (data.length < PAGE_SIZE) hasMore = false;
-        } else {
-          hasMore = false;
-        }
+      if (data && data.status === false) {
+        throw new Error(data.pesan || 'Operasi ditolak oleh server.');
       }
-      return allData;
-    }
-
-    async function hitungRingkasanSiswaSupabase() {
-      const rows = await fetchAllSupabaseRows(SUPABASE_CONFIG.tables.siswa, 'asal_sekolah');
-      const mapJumlahSiswa = {};
-      rows.forEach(r => {
-        const sek = (r.asal_sekolah || '').trim();
-        if (sek) {
-          mapJumlahSiswa[sek] = (mapJumlahSiswa[sek] || 0) + 1;
-        }
-      });
-      return {
-        mapJumlahSiswa,
-        totalSiswaGlobal: rows.length
-      };
+      return data;
     }
 
     function escapeHtml(str) {
@@ -1678,9 +1627,9 @@
     }
 
     function toggleSidebarMobile() {
-      const sb = document.getElementById('sidebar-utama');
+      const sbEl = document.getElementById('sidebar-utama');
       const overlay = document.getElementById('sidebar-overlay');
-      const sedangTerbuka = sb.classList.toggle('sidebar-mobile-open');
+      const sedangTerbuka = sbEl.classList.toggle('sidebar-mobile-open');
       overlay.classList.toggle('show', sedangTerbuka);
     }
 
@@ -1854,6 +1803,7 @@
         role: currentUser.role || '',
         kodeSekolah: currentUser.kodeSekolah || '',
         namaSekolah: currentUser.namaSekolah || '',
+        sekolah: currentUser.namaSekolah || '',
         kecamatan: currentUser.kecamatanSekolah || ''
       };
     }
@@ -1866,7 +1816,6 @@
       }
     }
 
-    // --- OTENTIKASI BERBASIS IDENTITAS ---
     function validasiIdentitasSekolah(kodeInput, npsnInput) {
       const targetKode = (kodeInput || '').toString().trim().toUpperCase();
       const targetNpsn = (npsnInput || '').toString().trim();
@@ -1889,8 +1838,8 @@
         return Swal.fire('Peringatan!', 'Username dan Password/Kode wajib diisi.', 'warning');
       }
 
-      if (SUPABASE_CONFIG.publishableKey === 'MASUKKAN_PUBLISHABLE_KEY_SUPABASE_ANDA' || !SUPABASE_CONFIG.publishableKey) {
-        return Swal.fire('Konfigurasi Belum Lengkap!', 'Silakan masukkan Publishable / Anon Key Supabase pada variabel SUPABASE_CONFIG.publishableKey di dalam index.html.', 'warning');
+      if (!SUPABASE_CONFIG.publishableKey) {
+        return Swal.fire('Konfigurasi Belum Lengkap!', 'Silakan masukkan Publishable / Anon Key Supabase pada SUPABASE_CONFIG.publishableKey.', 'warning');
       }
 
       if (tombolLogin) {
@@ -1905,54 +1854,30 @@
       });
 
       try {
-        // 1. Validasi Akun untuk Admin / Kabupaten / Kapanewon (jika bukan sekolah)
-        let akunLogin = null;
-        if (role !== 'sekolah') {
-          const { data: userRows, error: userErr } = await sb
-            .from(SUPABASE_CONFIG.tables.akun)
-            .select('*')
-            .ilike('username', usernameInput)
-            .eq('password', passwordInput)
-            .eq('role', role)
-            .limit(1);
+        // Panggil 1 fungsi RPC master (sudah menangani validasi login admin/kabupaten/kecamatan + ambil semua master & rekap)
+        const master = await callRpc('rpc_get_data_master', {
+          p_role: role,
+          p_username: usernameInput,
+          p_password: passwordInput
+        });
 
-          if (userErr) throw userErr;
-          if (!userRows || userRows.length === 0) {
-            throw new Error('Username, Password, atau Role tidak sesuai.');
-          }
-          akunLogin = userRows[0];
-        }
-
-        // 2. Muat Data Master secara PARALEL agar koneksi super cepat
-        const [resKec, resSek, resMapel, ringkasanSiswa, rawNilai] = await Promise.all([
-          sb.from(SUPABASE_CONFIG.tables.kecamatan).select('nama_kecamatan').order('nama_kecamatan', { ascending: true }),
-          fetchAllSupabaseRows(SUPABASE_CONFIG.tables.sekolah, 'kode_sekolah, npsn, nama_sekolah, kecamatan'),
-          sb.from(SUPABASE_CONFIG.tables.mataUjian).select('kode_ujian, nama_ujian').order('kode_ujian', { ascending: true }),
-          hitungRingkasanSiswaSupabase(),
-          fetchAllSupabaseRows(SUPABASE_CONFIG.tables.nilai, '*')
-        ]);
-
-        if (resKec.error) throw resKec.error;
-        if (resMapel.error) throw resMapel.error;
-
-        // 3. Mapping struktur kolom PostgreSQL ke variabel global aplikasi
-        listKecamatan = (resKec.data || []).map(k => k.nama_kecamatan);
-        listDataSekolah = (resSek || []).map(s => ({
-          kode: s.kode_sekolah,
+        listKecamatan = master.kecamatan || [];
+        listDataSekolah = (master.sekolah || []).map(s => ({
+          kode: s.kode || '',
           npsn: String(s.npsn || ''),
-          nama: s.nama_sekolah,
-          kecamatan: s.kecamatan
+          nama: s.nama || '',
+          kecamatan: s.kecamatan || ''
         }));
-        listDataMataUjian = (resMapel.data || []).map(m => ({
-          kode: m.kode_ujian,
-          nama: m.nama_ujian
+        listDataMataUjian = (master.mataUjian || []).map(m => ({
+          kode: m.kode || '',
+          nama: m.nama || ''
         }));
 
-        dataRekapGlobal = (rawNilai || []).map(n => ({
-          nomorUjian: n.nomor_ujian,
+        dataRekapGlobal = (master.rekapNilai || []).map(n => ({
+          nomorUjian: n.nomorUjian,
           nisn: n.nisn,
-          nama: n.nama_siswa,
-          sekolah: n.asal_sekolah,
+          nama: n.nama,
+          sekolah: n.sekolah,
           kecamatan: n.kecamatan,
           mtk: Number(n.mtk) || 0,
           bin: Number(n.bin) || 0,
@@ -1961,13 +1886,13 @@
           rata_rata: Number(n.rata_rata) || 0
         }));
 
-        mapJumlahSiswaGlobal = ringkasanSiswa.mapJumlahSiswa;
-        totalSiswaGlobal = ringkasanSiswa.totalSiswaGlobal;
+        mapJumlahSiswaGlobal = master.mapJumlahSiswa || {};
+        totalSiswaGlobal = Number(master.totalSiswaGlobal) || 0;
         rekapNilaiSudahDimuat = true;
         rekapSudahDicekUlang = true;
         listSekolah = listDataSekolah.map(s => s.nama);
 
-        lanjutkanSetelahLoginBerhasil(role, usernameInput, passwordInput, user, akunLogin);
+        lanjutkanSetelahLoginBerhasil(role, usernameInput, passwordInput, user, master.akunLogin || null);
       } catch (err) {
         console.error('Supabase Login Error:', err);
         Swal.fire('Login Gagal!', err.message || 'Gagal terhubung ke database Supabase.', 'error');
@@ -2002,7 +1927,7 @@
         }
 
         currentUser = {
-          nama_user: user,
+          nama_user: (akunLogin && akunLogin.nama_user) ? akunLogin.nama_user : user,
           role: role,
           kodeSekolah: sekolahLogin ? sekolahLogin.kode : null,
           namaSekolah: sekolahLogin ? sekolahLogin.nama : null,
@@ -2011,7 +1936,7 @@
 
         const labelUserInfo = sekolahLogin
           ? sekolahLogin.nama
-          : (role === 'kecamatan' ? ('Kapanewon ' + namaKecamatanUser).toUpperCase() : user.toUpperCase());
+          : (role === 'kecamatan' ? ('Kapanewon ' + namaKecamatanUser).toUpperCase() : currentUser.nama_user.toUpperCase());
         document.getElementById('user-info').innerText = labelUserInfo;
         document.getElementById('role-info').innerText = 'Akses: ' + (role === 'kecamatan' ? 'KAPANEWON' : role.toUpperCase());
 
@@ -2055,14 +1980,10 @@
       }
 
       const menuInternal = document.getElementById('menu-rangking-internal');
-      if (menuInternal) {
-        menuInternal.style.display = 'block';
-      }
+      if (menuInternal) menuInternal.style.display = 'block';
 
       const menuAnalisis = document.getElementById('menu-analisis-jawaban');
-      if (menuAnalisis) {
-        menuAnalisis.style.display = (role === 'kabupaten') ? 'none' : 'block';
-      }
+      if (menuAnalisis) menuAnalisis.style.display = (role === 'kabupaten') ? 'none' : 'block';
 
       const btnDownload = document.getElementById('btnDownload');
       const fileImportNilai = document.getElementById('fileImportNilai');
@@ -2079,13 +2000,9 @@
 
       const bolehDownloadExcel = (role === 'admin' || role === 'kabupaten');
       const btnExcelLaporan = document.getElementById('btn-download-excel-laporan');
-      if (btnExcelLaporan) {
-        btnExcelLaporan.classList.toggle('d-none', !bolehDownloadExcel);
-      }
+      if (btnExcelLaporan) btnExcelLaporan.classList.toggle('d-none', !bolehDownloadExcel);
       const btnExcelInternal = document.getElementById('btn-download-excel-internal');
-      if (btnExcelInternal) {
-        btnExcelInternal.classList.toggle('d-none', !bolehDownloadExcel);
-      }
+      if (btnExcelInternal) btnExcelInternal.classList.toggle('d-none', !bolehDownloadExcel);
     }
 
     function getPetaSekolahKeKecamatan() {
@@ -2093,9 +2010,7 @@
       (listDataSekolah || []).forEach(sk => {
         if (sk && sk.nama && sk.kecamatan) {
           const normNama = normalisasiString(sk.nama);
-          if (!peta[normNama]) {
-            peta[normNama] = sk.kecamatan;
-          }
+          if (!peta[normNama]) peta[normNama] = sk.kecamatan;
         }
       });
       return peta;
@@ -2453,9 +2368,7 @@
                 anchor: 'end',
                 align: 'top',
                 font: { weight: 'bold' },
-                formatter: function(value) {
-                  return Number(value).toLocaleString('id-ID');
-                }
+                formatter: function(value) { return Number(value).toLocaleString('id-ID'); }
               },
               tooltip: {
                 callbacks: {
@@ -2469,11 +2382,7 @@
             scales: {
               y: {
                 beginAtZero: true,
-                ticks: {
-                  callback: function(value) {
-                    return Number(value).toLocaleString('id-ID');
-                  }
-                }
+                ticks: { callback: function(value) { return Number(value).toLocaleString('id-ID'); } }
               }
             }
           }
@@ -2690,8 +2599,7 @@
 
       try {
         Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        const { error } = await sb.from(SUPABASE_CONFIG.tables.kecamatan).insert([{ nama_kecamatan: val }]);
-        if (error) throw error;
+        await callRpc('rpc_simpan_kecamatan', { p_nama_kecamatan: val, p_auth: getAuthPayload() });
 
         listKecamatan.push(val);
         bootstrap.Modal.getOrCreateInstance(document.getElementById('modalTambahKecamatan')).hide();
@@ -2716,8 +2624,7 @@
         if (!r.isConfirmed) return;
         try {
           Swal.fire({ title: 'Menghapus...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-          const { error } = await sb.from(SUPABASE_CONFIG.tables.kecamatan).delete().eq('nama_kecamatan', kec);
-          if (error) throw error;
+          await callRpc('rpc_hapus_kecamatan', { p_nama_kecamatan: kec, p_auth: getAuthPayload() });
 
           listKecamatan = listKecamatan.filter(i => i !== kec);
           renderKecamatan(); updateDropdownOpsi(); tandaiDashboardPerluRefresh();
@@ -2779,7 +2686,6 @@
       info.innerHTML = `Showing ${awal} to ${akhir} of ${sekolahTotalRows} entries`;
 
       let paginationHtml = `<ul class="pagination pagination-sm mb-0 shadow-sm">`;
-      
       paginationHtml += `
         <li class="page-item ${sekolahPageSaatIni <= 1 ? 'disabled' : ''}">
           <button class="page-link text-secondary" onclick="ubahHalamanSekolah(${sekolahPageSaatIni - 1})">Previous</button>
@@ -2796,7 +2702,6 @@
       for (let i = startPage; i <= endPage; i++) {
         const activeClass = i === sekolahPageSaatIni ? 'active' : '';
         const activeStyle = i === sekolahPageSaatIni ? 'style="background-color: #5b639c; border-color: #5b639c; color: white;"' : 'class="text-secondary"';
-        
         paginationHtml += `
           <li class="page-item ${activeClass}">
             <button class="page-link" ${activeStyle} onclick="ubahHalamanSekolah(${i})">${i}</button>
@@ -2806,9 +2711,7 @@
       paginationHtml += `
         <li class="page-item ${sekolahPageSaatIni >= sekolahTotalPages ? 'disabled' : ''}">
           <button class="page-link text-secondary" onclick="ubahHalamanSekolah(${sekolahPageSaatIni + 1})">Next</button>
-        </li>`;
-        
-      paginationHtml += `</ul>`;
+        </li></ul>`;
       nav.innerHTML = paginationHtml;
     }
 
@@ -2829,7 +2732,6 @@
       info.innerHTML = `Showing ${awal} to ${akhir} of ${siswaTotalRows} entries`;
 
       let paginationHtml = `<ul class="pagination pagination-sm mb-0 shadow-sm">`;
-      
       paginationHtml += `
         <li class="page-item ${siswaPageSaatIni <= 1 ? 'disabled' : ''}">
           <button class="page-link text-secondary" onclick="muatDataSiswa(${siswaPageSaatIni - 1})">Previous</button>
@@ -2840,13 +2742,12 @@
 
       if (endPage - startPage < 4 && siswaTotalPages >= 5) {
           if (startPage === 1) endPage = 5;
-          if (endPage === siswaTotalPages) startPage = siswaTotalPages - 4;
+          if (endPage === sekolahTotalPages) startPage = siswaTotalPages - 4;
       }
 
       for (let i = startPage; i <= endPage; i++) {
         const activeClass = i === siswaPageSaatIni ? 'active' : '';
         const activeStyle = i === siswaPageSaatIni ? 'style="background-color: #5b639c; border-color: #5b639c; color: white;"' : 'class="text-secondary"';
-        
         paginationHtml += `
           <li class="page-item ${activeClass}">
             <button class="page-link" ${activeStyle} onclick="muatDataSiswa(${i})">${i}</button>
@@ -2856,9 +2757,7 @@
       paginationHtml += `
         <li class="page-item ${siswaPageSaatIni >= siswaTotalPages ? 'disabled' : ''}">
           <button class="page-link text-secondary" onclick="muatDataSiswa(${siswaPageSaatIni + 1})">Next</button>
-        </li>`;
-        
-      paginationHtml += `</ul>`;
+        </li></ul>`;
       nav.innerHTML = paginationHtml;
     }
 
@@ -2881,13 +2780,13 @@
 
       try {
         Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        const { error } = await sb.from(SUPABASE_CONFIG.tables.sekolah).insert([{
-          kode_sekolah: kode,
-          npsn: npsn,
-          nama_sekolah: nama,
-          kecamatan: kecamatan
-        }]);
-        if (error) throw error;
+        await callRpc('rpc_simpan_sekolah', {
+          p_kode: kode,
+          p_npsn: npsn,
+          p_nama: nama,
+          p_kecamatan: kecamatan,
+          p_auth: getAuthPayload()
+        });
 
         listDataSekolah.push({ kode, npsn, nama, kecamatan });
         if (!listSekolah.includes(nama)) listSekolah.push(nama);
@@ -2912,8 +2811,7 @@
         if (!r.isConfirmed) return;
         try {
           Swal.fire({ title: 'Menghapus...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-          const { error } = await sb.from(SUPABASE_CONFIG.tables.sekolah).delete().eq('kode_sekolah', kode);
-          if (error) throw error;
+          await callRpc('rpc_hapus_sekolah', { p_kode: kode, p_auth: getAuthPayload() });
 
           const sek = listDataSekolah.find(s => s.kode === kode);
           listDataSekolah = listDataSekolah.filter(s => s.kode !== kode);
@@ -2965,7 +2863,6 @@
             const kecamatan = row[4] !== undefined && row[4] !== null ? row[4].toString().trim() : '';
 
             if (kode === '') continue;
-
             dataUntukDisimpan.push({ kode, npsn, nama, kecamatan });
           }
 
@@ -2980,25 +2877,16 @@
             didOpen: () => { Swal.showLoading(); }
           });
 
-          const payload = dataUntukDisimpan.map(d => ({
-            kode_sekolah: d.kode,
-            npsn: d.npsn,
-            nama_sekolah: d.nama,
-            kecamatan: d.kecamatan
-          }));
-
-          const { error } = await sb
-            .from(SUPABASE_CONFIG.tables.sekolah)
-            .upsert(payload, { onConflict: 'kode_sekolah' });
+          const res = await callRpc('rpc_simpan_banyak_sekolah', {
+            p_data_array: dataUntukDisimpan,
+            p_auth: getAuthPayload()
+          });
 
           fileInput.value = '';
-          if (error) throw error;
 
           dataUntukDisimpan.forEach(d => {
             const idx = listDataSekolah.findIndex(s => s.kode === d.kode);
-            if (idx !== -1) {
-              listDataSekolah[idx] = d;
-            } else {
+            if (idx === -1) {
               listDataSekolah.push(d);
             }
             if (!listSekolah.includes(d.nama)) listSekolah.push(d.nama);
@@ -3007,7 +2895,7 @@
           renderSekolah();
           updateDropdownOpsi();
           tandaiDashboardPerluRefresh();
-          Swal.fire('Berhasil!', `${dataUntukDisimpan.length} data sekolah berhasil diimport ke Supabase.`, 'success');
+          Swal.fire('Berhasil!', res.pesan || `${dataUntukDisimpan.length} data sekolah berhasil diimport.`, 'success');
 
         } catch (error) {
           fileInput.value = '';
@@ -3049,39 +2937,25 @@
       tbody.innerHTML = `<tr><td colspan="7" class="text-muted py-4"><i class="fa-solid fa-spinner fa-spin me-2"></i>Memuat data siswa...</td></tr>`;
 
       try {
-        const from = (page - 1) * siswaPageSize;
-        const to = from + siswaPageSize - 1;
+        const res = await callRpc('rpc_get_data_siswa', {
+          p_nama_sekolah: currentUser.role === 'sekolah' ? (currentUser.namaSekolah || '') : '',
+          p_keyword: siswaKeyword || '',
+          p_page: page,
+          p_page_size: siswaPageSize
+        });
 
-        let query = sb
-          .from(SUPABASE_CONFIG.tables.siswa)
-          .select('*', { count: 'exact' })
-          .order('nama_siswa', { ascending: true })
-          .range(from, to);
-
-        if (currentUser.role === 'sekolah' && currentUser.namaSekolah) {
-          query = query.ilike('asal_sekolah', currentUser.namaSekolah);
-        }
-
-        if (siswaKeyword && siswaKeyword.trim() !== '') {
-          const kw = siswaKeyword.trim();
-          query = query.or(`nisn.ilike.%${kw}%,nama_siswa.ilike.%${kw}%`);
-        }
-
-        const { data, count, error } = await query;
-        if (error) throw error;
-
-        listDataSiswa = (data || []).map(s => ({
+        listDataSiswa = (res.data || []).map(s => ({
           nisn: s.nisn,
-          nama: s.nama_siswa,
-          tempat: s.tempat_lahir,
-          tgl: s.tanggal_lahir,
+          nama: s.nama,
+          tempat: s.tempat,
+          tgl: s.tgl,
           kelas: s.kelas,
-          sekolah: s.asal_sekolah
+          sekolah: s.sekolah
         }));
 
-        siswaPageSaatIni = page;
-        siswaTotalRows = count || 0;
-        siswaTotalPages = Math.ceil(siswaTotalRows / siswaPageSize) || 1;
+        siswaPageSaatIni = res.currentPage || page;
+        siswaTotalRows = res.totalRows || 0;
+        siswaTotalPages = res.totalPages || 1;
         siswaSudahDimuat = true;
 
         renderSiswa();
@@ -3114,15 +2988,7 @@
 
       try {
         Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        const { error } = await sb.from(SUPABASE_CONFIG.tables.siswa).insert([{
-          nisn: nisn,
-          nama_siswa: nama,
-          tempat_lahir: tempat,
-          tanggal_lahir: tgl || null,
-          kelas: kelas,
-          asal_sekolah: sekolah
-        }]);
-        if (error) throw error;
+        await callRpc('rpc_simpan_siswa', { p_obj_siswa: objSiswa, p_auth: getAuthPayload() });
 
         listDataSiswa.push(objSiswa);
         totalSiswaGlobal++;
@@ -3145,8 +3011,7 @@
         if (!r.isConfirmed) return;
         try {
           Swal.fire({ title: 'Menghapus...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-          const { error } = await sb.from(SUPABASE_CONFIG.tables.siswa).delete().eq('nisn', nisn);
-          if (error) throw error;
+          await callRpc('rpc_hapus_siswa', { p_nisn: nisn, p_auth: getAuthPayload() });
 
           const s = listDataSiswa.find(x => x.nisn === nisn);
           if (s) {
@@ -3187,36 +3052,10 @@
     }
 
     async function kirimBatchSiswaKeServer(batchData) {
-      const payload = batchData.map(s => ({
-        nisn: String(s.nisn),
-        nama_siswa: s.nama,
-        tempat_lahir: s.tempat,
-        tanggal_lahir: s.tgl || null,
-        kelas: s.kelas,
-        asal_sekolah: s.sekolah
-      }));
-
-      const { data, error } = await sb
-        .from(SUPABASE_CONFIG.tables.siswa)
-        .upsert(payload, { onConflict: 'nisn', ignoreDuplicates: true })
-        .select('nisn, asal_sekolah');
-
-      if (error) throw new Error(error.message);
-
-      const inserted = data || [];
-      const tambahanPerSekolah = {};
-      inserted.forEach(row => {
-        if (row.asal_sekolah) {
-          tambahanPerSekolah[row.asal_sekolah] = (tambahanPerSekolah[row.asal_sekolah] || 0) + 1;
-        }
+      return await callRpc('rpc_simpan_banyak_siswa', {
+        p_data_array: batchData,
+        p_auth: getAuthPayload()
       });
-
-      return {
-        status: true,
-        jumlahBerhasil: inserted.length,
-        jumlahDuplikat: batchData.length - inserted.length,
-        tambahanPerSekolah
-      };
     }
 
     function prosesImportSiswa() {
@@ -3456,8 +3295,7 @@
 
       try {
         Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        const { error } = await sb.from(SUPABASE_CONFIG.tables.mataUjian).insert([{ kode_ujian: kode, nama_ujian: nama }]);
-        if (error) throw error;
+        await callRpc('rpc_simpan_mata_ujian', { p_kode: kode, p_nama: nama, p_auth: getAuthPayload() });
 
         listDataMataUjian.push({ kode, nama });
         bootstrap.Modal.getOrCreateInstance(document.getElementById('modalTambahMataUjian')).hide();
@@ -3479,8 +3317,7 @@
         if (!r.isConfirmed) return;
         try {
           Swal.fire({ title: 'Menghapus...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-          const { error } = await sb.from(SUPABASE_CONFIG.tables.mataUjian).delete().eq('kode_ujian', kode);
-          if (error) throw error;
+          await callRpc('rpc_hapus_mata_ujian', { p_kode: kode, p_auth: getAuthPayload() });
 
           listDataMataUjian = listDataMataUjian.filter(m => m.kode !== kode);
           renderMataUjian();
@@ -3499,54 +3336,20 @@
         let namaSheet = "";
 
         if (jenisTemplate === 'sekolah') {
-          dataTemplate = [
-            ["Nomor", "Kode Sekolah", "NPSN", "Nama Sekolah", "Kecamatan"]
-          ];
-          wscols = [
-            {wch: 8},  
-            {wch: 20}, 
-            {wch: 15}, 
-            {wch: 55}, 
-            {wch: 35}  
-          ];
+          dataTemplate = [["Nomor", "Kode Sekolah", "NPSN", "Nama Sekolah", "Kecamatan"]];
+          wscols = [{wch: 8}, {wch: 20}, {wch: 15}, {wch: 55}, {wch: 35}];
           namaFile = "Template_Data_Sekolah.xlsx";
           namaSheet = "Data Sekolah";
-
         } else if (jenisTemplate === 'siswa') {
-          dataTemplate = [
-            ["Nomor", "NISN", "Nama Siswa", "Jenis Kelamin", "Tempat Lahir", "Tanggal Lahir", "Kelas", "Asal Sekolah"]
-          ];
-          wscols = [
-            {wch: 8},  
-            {wch: 15}, 
-            {wch: 60}, 
-            {wch: 15}, 
-            {wch: 20}, 
-            {wch: 15}, 
-            {wch: 10}, 
-            {wch: 45}  
-          ];
+          dataTemplate = [["Nomor", "NISN", "Nama Siswa", "Jenis Kelamin", "Tempat Lahir", "Tanggal Lahir", "Kelas", "Asal Sekolah"]];
+          wscols = [{wch: 8}, {wch: 15}, {wch: 60}, {wch: 15}, {wch: 20}, {wch: 15}, {wch: 10}, {wch: 45}];
           namaFile = "Template_Data_Siswa.xlsx";
           namaSheet = "Data Siswa";
-
         } else if (jenisTemplate === 'nilai') {
-          dataTemplate = [
-            ["Nomor", "Nomor Ujian", "NISN", "Nama Siswa", "Asal Sekolah", "Asal Kecamatan", "Nilai Matematika", "Nilai Bahasa Indonesia", "Nilai Ilmu Pengetahuan Alam"]
-          ];
-          wscols = [
-            {wch: 8},  
-            {wch: 15}, 
-            {wch: 15}, 
-            {wch: 60}, 
-            {wch: 45}, 
-            {wch: 18}, 
-            {wch: 18}, 
-            {wch: 22}, 
-            {wch: 28}  
-          ];
+          dataTemplate = [["Nomor", "Nomor Ujian", "NISN", "Nama Siswa", "Asal Sekolah", "Asal Kecamatan", "Nilai Matematika", "Nilai Bahasa Indonesia", "Nilai Ilmu Pengetahuan Alam"]];
+          wscols = [{wch: 8}, {wch: 15}, {wch: 15}, {wch: 60}, {wch: 45}, {wch: 18}, {wch: 18}, {wch: 22}, {wch: 28}];
           namaFile = "Template_Import_Nilai.xlsx";
           namaSheet = "Template Nilai";
-          
         } else {
           Swal.fire('Error!', 'Jenis template tidak dikenali sistem.', 'error');
           return;
@@ -3554,9 +3357,7 @@
 
         const worksheet = XLSX.utils.aoa_to_sheet(dataTemplate);
         const workbook = XLSX.utils.book_new();
-        
         worksheet['!cols'] = wscols;
-        
         XLSX.utils.book_append_sheet(workbook, worksheet, namaSheet);
         XLSX.writeFile(workbook, namaFile);
 
@@ -3566,7 +3367,6 @@
           icon: 'success',
           confirmButtonText: 'Tutup'
         });
-
       } catch (error) {
         console.error("Gagal mengunduh template: ", error);
         Swal.fire('Error!', 'Terjadi kesalahan saat membuat file Excel.', 'error');
@@ -3583,25 +3383,10 @@
     }
 
     async function kirimBatchNilaiKeServer(batchData) {
-      const payload = batchData.map(n => ({
-        nomor_ujian: String(n.nomorUjian),
-        nisn: String(n.nisn || ''),
-        nama_siswa: n.nama,
-        asal_sekolah: n.sekolah,
-        kecamatan: n.kecamatan,
-        mtk: Number(n.mtk) || 0,
-        bin: Number(n.bin) || 0,
-        ipa: Number(n.ipa) || 0,
-        total: Number(n.total) || 0,
-        rata_rata: Number(n.rata_rata) || 0
-      }));
-
-      const { error } = await sb
-        .from(SUPABASE_CONFIG.tables.nilai)
-        .upsert(payload, { onConflict: 'nomor_ujian' });
-
-      if (error) throw new Error(error.message);
-      return { status: true };
+      return await callRpc('rpc_simpan_banyak_nilai', {
+        p_data_array: batchData,
+        p_auth: getAuthPayload()
+      });
     }
 
     function prosesImportNilai() {
@@ -3662,11 +3447,15 @@
               const nomorUjian = String(row[1] ?? '').trim();
               const nisn       = String(row[2] ?? '').trim();
               const nama       = String(row[3] ?? '').trim();
-              const sekolah    = String(row[4] ?? '').trim();
+              let sekolah      = String(row[4] ?? '').trim();
               const kecamatan  = String(row[5] ?? '').trim();
 
               if (!nomorUjian && !nisn && !nama && row[6] === '' && row[7] === '' && row[8] === '') {
                 continue;
+              }
+
+              if (currentUser.role === 'sekolah' && !sekolah) {
+                sekolah = currentUser.namaSekolah;
               }
 
               const mtk = parseNilaiAngka(row[6]);
@@ -3834,32 +3623,18 @@
       tbody.innerHTML = `<tr><td colspan="11" class="text-muted py-4"><i class="fa-solid fa-spinner fa-spin me-2"></i>Memuat data nilai...</td></tr>`;
 
       try {
-        const from = (page - 1) * nilaiPageSize;
-        const to = from + nilaiPageSize - 1;
+        const res = await callRpc('rpc_get_data_nilai', {
+          p_nama_sekolah: currentUser.role === 'sekolah' ? (currentUser.namaSekolah || '') : '',
+          p_keyword: nilaiKeyword || '',
+          p_page: page,
+          p_page_size: nilaiPageSize
+        });
 
-        let query = sb
-          .from(SUPABASE_CONFIG.tables.nilai)
-          .select('*', { count: 'exact' })
-          .order('nomor_ujian', { ascending: true })
-          .range(from, to);
-
-        if (currentUser.role === 'sekolah' && currentUser.namaSekolah) {
-          query = query.ilike('asal_sekolah', currentUser.namaSekolah);
-        }
-
-        if (nilaiKeyword && nilaiKeyword.trim() !== '') {
-          const kw = nilaiKeyword.trim();
-          query = query.or(`nomor_ujian.ilike.%${kw}%,nisn.ilike.%${kw}%,nama_siswa.ilike.%${kw}%`);
-        }
-
-        const { data, count, error } = await query;
-        if (error) throw error;
-
-        listDataNilai = (data || []).map(n => ({
-          nomorUjian: n.nomor_ujian,
+        listDataNilai = (res.data || []).map(n => ({
+          nomorUjian: n.nomorUjian,
           nisn: n.nisn,
-          nama: n.nama_siswa,
-          sekolah: n.asal_sekolah,
+          nama: n.nama,
+          sekolah: n.sekolah,
           kecamatan: n.kecamatan,
           mtk: Number(n.mtk) || 0,
           bin: Number(n.bin) || 0,
@@ -3868,9 +3643,9 @@
           rata_rata: Number(n.rata_rata) || 0
         }));
 
-        nilaiPageSaatIni = page;
-        nilaiTotalRows = count || 0;
-        nilaiTotalPages = Math.ceil(nilaiTotalRows / nilaiPageSize) || 1;
+        nilaiPageSaatIni = res.currentPage || page;
+        nilaiTotalRows = res.totalRows || 0;
+        nilaiTotalPages = res.totalPages || 1;
         nilaiSudahDimuat = true;
 
         renderNilai();
@@ -3917,12 +3692,12 @@
       });
 
       try {
-        const rawNilai = await fetchAllSupabaseRows(SUPABASE_CONFIG.tables.nilai, '*');
-        dataRekapGlobal = (rawNilai || []).map(n => ({
-          nomorUjian: n.nomor_ujian,
+        const res = await callRpc('rpc_get_rekap_nilai');
+        dataRekapGlobal = (res.data || []).map(n => ({
+          nomorUjian: n.nomorUjian,
           nisn: n.nisn,
-          nama: n.nama_siswa,
-          sekolah: n.asal_sekolah,
+          nama: n.nama,
+          sekolah: n.sekolah,
           kecamatan: n.kecamatan,
           mtk: Number(n.mtk) || 0,
           bin: Number(n.bin) || 0,
@@ -5158,19 +4933,14 @@
         return Swal.fire('Error!', 'Nama kecamatan tersebut sudah terdaftar.', 'error');
       }
 
-      Swal.fire({
-        title: 'Menyimpan Perubahan...',
-        allowOutsideClick: false,
-        didOpen: () => { Swal.showLoading(); }
-      });
+      Swal.fire({ title: 'Menyimpan Perubahan...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
 
       try {
-        const { error } = await sb
-          .from(SUPABASE_CONFIG.tables.kecamatan)
-          .update({ nama_kecamatan: kecBaru })
-          .eq('nama_kecamatan', kecLama);
-
-        if (error) throw error;
+        await callRpc('rpc_update_kecamatan', {
+          p_kec_lama: kecLama,
+          p_kec_baru: kecBaru,
+          p_auth: getAuthPayload()
+        });
 
         const index = listKecamatan.indexOf(kecLama);
         if (index !== -1) listKecamatan[index] = kecBaru;
@@ -5178,6 +4948,7 @@
         bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEditKecamatan')).hide();
         renderKecamatan();
         updateDropdownOpsi();
+        rekapNilaiSudahDimuat = false;
         Swal.fire({ title: 'Berhasil!', text: 'Data kecamatan diperbarui.', icon: 'success', timer: 1500, showConfirmButton: false });
       } catch (error) {
         Swal.fire('Gagal!', error.message, 'error');
@@ -5216,19 +4987,16 @@
         return Swal.fire('Error!', 'NPSN tersebut sudah digunakan oleh sekolah lain.', 'error');
       }
 
-      Swal.fire({
-        title: 'Menyimpan Perubahan...',
-        allowOutsideClick: false,
-        didOpen: () => { Swal.showLoading(); }
-      });
+      Swal.fire({ title: 'Menyimpan Perubahan...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
 
       try {
-        const { error } = await sb
-          .from(SUPABASE_CONFIG.tables.sekolah)
-          .update({ npsn: npsn, nama_sekolah: nama, kecamatan: kecamatan })
-          .eq('kode_sekolah', kode);
-
-        if (error) throw error;
+        await callRpc('rpc_update_sekolah', {
+          p_kode: kode,
+          p_npsn: npsn,
+          p_nama: nama,
+          p_kecamatan: kecamatan,
+          p_auth: getAuthPayload()
+        });
 
         const index = listDataSekolah.findIndex(s => s.kode === kode);
         if (index !== -1) {
@@ -5243,6 +5011,7 @@
         bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEditSekolah')).hide();
         renderSekolah(); 
         updateDropdownOpsi(); 
+        rekapNilaiSudahDimuat = false;
         
         Swal.fire({ title: 'Berhasil!', text: 'Data sekolah berhasil diperbarui.', icon: 'success', timer: 1500, showConfirmButton: false });
       } catch (error) {
@@ -5277,32 +5046,15 @@
         return Swal.fire('Error!', 'Semua form input harus dilengkapi.', 'error');
       }
 
-      Swal.fire({
-        title: 'Menyimpan Perubahan...',
-        allowOutsideClick: false,
-        didOpen: () => { Swal.showLoading(); }
-      });
+      Swal.fire({ title: 'Menyimpan Perubahan...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
 
       const objSiswaEdit = { nisn, nama, tempat, tgl, kelas, sekolah };
 
       try {
-        const { error } = await sb
-          .from(SUPABASE_CONFIG.tables.siswa)
-          .update({
-            nama_siswa: nama,
-            tempat_lahir: tempat,
-            tanggal_lahir: tgl || null,
-            kelas: kelas,
-            asal_sekolah: sekolah
-          })
-          .eq('nisn', nisn);
-
-        if (error) throw error;
+        await callRpc('rpc_update_siswa', { p_obj_siswa: objSiswaEdit, p_auth: getAuthPayload() });
 
         const idx = listDataSiswa.findIndex(s => s.nisn === nisn);
-        if (idx !== -1) {
-          listDataSiswa[idx] = objSiswaEdit;
-        }
+        if (idx !== -1) listDataSiswa[idx] = objSiswaEdit;
 
         bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEditSiswa')).hide();
         renderSiswa();
@@ -5329,19 +5081,14 @@
 
       if (!namaBaru) return Swal.fire('Error!', 'Nama mata ujian tidak boleh kosong.', 'error');
 
-      Swal.fire({
-        title: 'Menyimpan Perubahan...',
-        allowOutsideClick: false,
-        didOpen: () => { Swal.showLoading(); }
-      });
+      Swal.fire({ title: 'Menyimpan Perubahan...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
 
       try {
-        const { error } = await sb
-          .from(SUPABASE_CONFIG.tables.mataUjian)
-          .update({ nama_ujian: namaBaru })
-          .eq('kode_ujian', kode);
-
-        if (error) throw error;
+        await callRpc('rpc_update_mata_ujian', {
+          p_kode: kode,
+          p_nama_baru: namaBaru,
+          p_auth: getAuthPayload()
+        });
 
         const idx = listDataMataUjian.findIndex(m => m.kode === kode);
         if (idx !== -1) listDataMataUjian[idx].nama = namaBaru;
@@ -5353,17 +5100,6 @@
         Swal.fire('Gagal!', error.message, 'error');
       }
     }
-
-    let analisisMapelAktif = '';
-    let analisisJumlahSoal = 0;
-    let kunciJawabanList   = [];
-
-    document.addEventListener('DOMContentLoaded', function() {
-      const btnAnalisis = document.querySelector('a[onclick*="page-analisis"]');
-      if (btnAnalisis) {
-        btnAnalisis.addEventListener('click', populateDropdownMapelAnalisis);
-      }
-    });
 
     function populateDropdownMapelAnalisis() {
       const sel = document.getElementById('select-mapel-analisis');
@@ -5480,9 +5216,11 @@
       });
 
       try {
-        const res = await callSipijarApi('simpan_kunci_jawaban', {
-          mapel: analisisMapelAktif,
-          kunci_list: kunciJawabanList
+        await callRpc('rpc_simpan_analisis_item', {
+          p_kode_mapel: analisisMapelAktif,
+          p_tipe_data: 'kunci',
+          p_items: kunciJawabanList,
+          p_auth: getAuthPayload()
         });
 
         if (res && res.status === false) {
@@ -5608,10 +5346,12 @@
           }
 
           try {
-            await callSipijarApi('simpan_hasil_analisis', {
-              mapel: analisisMapelAktif,
-              hasil: hasilAnalisisArray
-            });
+            await callRpc('rpc_simpan_analisis_item', {
+            p_kode_mapel: analisisMapelAktif,
+            p_tipe_data: 'hasil',
+            p_items: hasilAnalisisArray,
+            p_auth: getAuthPayload()
+          });
           } catch (rpcErr) {
             console.warn('Peringatan simpan RPC analisis:', rpcErr.message);
           }
